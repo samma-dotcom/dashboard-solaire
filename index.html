@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Station solaire – Maintenance prédictive</title>
+<!-- Chart.js : bibliothèque de graphiques légère (chargée depuis un CDN) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#f3f6fa; --card:#fff; --txt:#1b2a3a; --mut:#6b7a8a; --blue:#1F4E79;
+          --ok:#2e9e5b; --warn:#f2a31b; --bad:#d62024; --line:#dde4ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Arial,Helvetica,sans-serif; background:var(--bg); color:var(--txt); }
+  header { background:var(--blue); color:#fff; padding:16px 20px; display:flex; flex-wrap:wrap;
+           gap:8px; justify-content:space-between; align-items:center; }
+  h1 { font-size:1.25rem; margin:0; }
+  .sub { font-size:.85rem; opacity:.85; margin-top:2px; }
+  .status { font-size:.85rem; text-align:right; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  .banner { border-radius:12px; padding:16px 18px; color:#fff; font-weight:700; font-size:1.1rem;
+            margin-bottom:16px; background:var(--mut); }
+  .banner.l0 { background:var(--ok); }
+  .banner.l1 { background:var(--warn); color:#2b1d00; }
+  .banner.l2 { background:var(--bad); }
+  .stale { display:none; background:#fff3cd; border:1px solid #f2d46b; color:#614700;
+           padding:10px 14px; border-radius:10px; margin-bottom:16px; font-size:.9rem; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:16px; }
+  .card { background:var(--card); border-radius:12px; padding:14px; border-top:5px solid var(--line);
+          box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .card.l0 { border-top-color:var(--ok); }
+  .card.l1 { border-top-color:var(--warn); }
+  .card.l2 { border-top-color:var(--bad); }
+  .ic { font-size:1.5rem; }
+  .lb { color:var(--mut); font-size:.8rem; margin-top:4px; }
+  .v { font-size:1.7rem; font-weight:700; margin-top:2px; }
+  .u { font-size:.85rem; font-weight:400; color:var(--mut); margin-left:3px; }
+  .charts { display:grid; grid-template-columns:1fr; gap:16px; }
+  @media (min-width:900px) { .charts { grid-template-columns:1fr 1fr; } }
+  .box { background:var(--card); border-radius:12px; padding:14px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .box h2 { font-size:1rem; margin:0 0 8px; color:var(--blue); }
+  .cv { position:relative; height:260px; }
+  footer { text-align:center; color:var(--mut); font-size:.8rem; padding:16px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>☀️ Station solaire – Maintenance prédictive</h1>
+    <div class="sub">Canal ThingSpeak n° 3611500 · Sousse</div>
+  </div>
+  <div class="status"><div id="st">Chargement…</div><div id="cd"></div></div>
+</header>
+
+<main>
+  <div id="stale" class="stale"></div>
+  <div id="banner" class="banner">Chargement des données…</div>
+  <section class="cards" id="cards"></section>
+  <section class="charts">
+    <div class="box"><h2>Puissance (W) et température (°C)</h2><div class="cv"><canvas id="c1"></canvas></div></div>
+    <div class="box"><h2>Rendement relatif (%) et score de santé</h2><div class="cv"><canvas id="c2"></canvas></div></div>
+  </section>
+</main>
+<footer>Données : ThingSpeak (canal public) · Rafraîchissement automatique toutes les 20 s · Projet IoT – Énergies renouvelables</footer>
+
+<script>
+// ---------- Paramètres ----------
+const CHANNEL = 3611500;     // Numéro du canal public (aucune clé nécessaire pour lire)
+const RESULTS = 40;          // Nombre de mesures récupérées pour les graphiques
+const REFRESH = 20;          // Période de rafraîchissement (secondes)
+const API = "https://api.thingspeak.com/channels/" + CHANNEL + "/feeds.json?results=" + RESULTS;
+
+// Cartes : champ ThingSpeak, icône, libellé, unité, décimales, niveau d'alerte (0 vert, 1 orange, 2 rouge)
+const DEFS = [
+  { f:"field1", icon:"☀️", label:"Irradiance",          unit:"W/m²", dec:0 },
+  { f:"field2", icon:"🌡️", label:"Température panneau", unit:"°C",   dec:1, lvl:v => v > 65 ? 2 : v > 50 ? 1 : 0 },
+  { f:"field3", icon:"⚡", label:"Tension",              unit:"V",    dec:1, lvl:v => (v < 16.5 || v > 19.5) ? 1 : 0 },
+  { f:"field4", icon:"🔌", label:"Courant",              unit:"A",    dec:1 },
+  { f:"field5", icon:"🔋", label:"Puissance",            unit:"W",    dec:0 },
+  { f:"field6", icon:"📈", label:"Rendement relatif",    unit:"%",    dec:0, lvl:v => v < 85 ? 2 : v < 95 ? 1 : 0 },
+  { f:"field7", icon:"🩺", label:"Score de santé",       unit:"/100", dec:0, lvl:v => v < 60 ? 2 : v < 80 ? 1 : 0 }
+];
+const MSG = ["🟢 Installation en bonne santé",
+             "🟠 Attention : surveiller l’installation",
+             "🔴 Alerte critique : intervention recommandée"];
+
+// ---------- Construction des cartes ----------
+const grid = document.getElementById("cards");
+DEFS.forEach(d => {
+  const c = document.createElement("div");
+  c.className = "card";
+  c.innerHTML = '<div class="ic">' + d.icon + '</div><div class="lb">' + d.label +
+                '</div><div class="v"><span>–</span><span class="u">' + d.unit + '</span></div>';
+  grid.appendChild(c);
+  d.el = c;
+});
+
+// ---------- Graphiques Chart.js ----------
+const hasChart = typeof Chart !== "undefined";
+let c1, c2;
+if (hasChart) {
+  const common = { responsive:true, maintainAspectRatio:false, animation:false,
+                   interaction:{ mode:"index", intersect:false }, plugins:{ legend:{ position:"bottom" } } };
+  c1 = new Chart(document.getElementById("c1"), {
+    type:"line",
+    data:{ labels:[], datasets:[
+      { label:"Puissance (W)",   data:[], borderColor:"#1F77B4", backgroundColor:"#1F77B4", yAxisID:"y",  tension:.25, pointRadius:2 },
+      { label:"Température (°C)", data:[], borderColor:"#E15759", backgroundColor:"#E15759", yAxisID:"y1", tension:.25, pointRadius:2 } ] },
+    options:{ ...common, scales:{
+      y:  { position:"left",  title:{ display:true, text:"W" } },
+      y1: { position:"right", title:{ display:true, text:"°C" }, grid:{ drawOnChartArea:false } } } }
+  });
+  c2 = new Chart(document.getElementById("c2"), {
+    type:"line",
+    data:{ labels:[], datasets:[
+      { label:"Rendement relatif (%)", data:[], borderColor:"#2CA02C", backgroundColor:"#2CA02C", tension:.25, pointRadius:2 },
+      { label:"Score de santé",        data:[], borderColor:"#1F4E79", backgroundColor:"#1F4E79", tension:.25, pointRadius:2 } ] },
+    options:{ ...common, scales:{ y:{ min:0, max:110 } } }
+  });
+}
+
+// ---------- Affichage des données ----------
+const banner = document.getElementById("banner");
+const stale  = document.getElementById("stale");
+
+function render(feeds) {
+  if (!feeds.length) {
+    banner.className = "banner";
+    banner.textContent = "Aucune donnée dans le canal pour le moment.";
+    return;
+  }
+  const last = feeds[feeds.length - 1];
+
+  // Cartes avec code couleur
+  DEFS.forEach(d => {
+    const v = parseFloat(last[d.f]);
+    const ok = !isNaN(v);
+    d.el.querySelector(".v span").textContent = ok ? v.toFixed(d.dec) : "–";
+    d.el.className = "card" + (ok && d.lvl ? " l" + d.lvl(v) : "");
+  });
+
+  // Bannière d'alerte (champ 8 : niveau 0, 1 ou 2)
+  const n = parseInt(last.field8);
+  if (isNaN(n) || n < 0 || n > 2) {
+    banner.className = "banner";
+    banner.textContent = "Niveau d’alerte indisponible";
+  } else {
+    banner.className = "banner l" + n;
+    banner.textContent = MSG[n];
+  }
+
+  // Avertissement si les données sont anciennes (simulation arrêtée)
+  const age = Date.now() - new Date(last.created_at).getTime();
+  stale.style.display = age > 120000 ? "block" : "none";
+  stale.textContent = "Dernière mesure reçue il y a " + Math.round(age / 60000) +
+                      " min : la simulation Wokwi est peut-être arrêtée.";
+
+  // Graphiques
+  if (hasChart) {
+    const labels = feeds.map(f => new Date(f.created_at).toLocaleTimeString("fr-FR"));
+    const col = k => feeds.map(f => f[k] === null ? null : parseFloat(f[k]));
+    c1.data.labels = labels; c1.data.datasets[0].data = col("field5"); c1.data.datasets[1].data = col("field2"); c1.update();
+    c2.data.labels = labels; c2.data.datasets[0].data = col("field6"); c2.data.datasets[1].data = col("field7"); c2.update();
+  }
+}
+
+// ---------- Récupération des données (Fetch API) ----------
+async function load() {
+  const st = document.getElementById("st");
+  try {
+    const r = await fetch(API, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    render(j.feeds || []);
+    st.textContent = "● En direct · mis à jour à " + new Date().toLocaleTimeString("fr-FR");
+  } catch (e) {
+    st.textContent = "⚠️ Connexion à ThingSpeak impossible";
+  }
+}
+
+// Rafraîchissement automatique avec compte à rebours
+let left = REFRESH;
+setInterval(() => {
+  left--;
+  document.getElementById("cd").textContent = "Prochain rafraîchissement dans " + left + " s";
+  if (left <= 0) { left = REFRESH; load(); }
+}, 1000);
+load();
+</script>
+</body>
+</html>
